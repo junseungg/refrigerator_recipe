@@ -1,0 +1,171 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import ImageUploader from "@/components/ImageUploader";
+import IngredientList, { type Ingredient } from "@/components/IngredientList";
+import { resizeToJpeg, validateImageFile } from "@/lib/image";
+import { MAX_INGREDIENTS, nameKey } from "@/lib/ingredients";
+
+export default function Home() {
+  const [file, setFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [emptyResult, setEmptyResult] = useState(false);
+  const [items, setItems] = useState<Ingredient[]>([]);
+  const request = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!file) return setPreviewUrl(null);
+    const url = URL.createObjectURL(file);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  /** 사진이 바뀌면 진행 중인 분석과 이전 안내를 지운다. */
+  function resetAnalysis() {
+    request.current?.abort();
+    request.current = null;
+    setAnalyzing(false);
+    setApiError(null);
+    setEmptyResult(false);
+  }
+
+  function selectFile(next: File) {
+    const error = validateImageFile(next);
+    setFileError(error);
+    if (error) return;
+    resetAnalysis();
+    setFile(next);
+  }
+
+  function removeFile() {
+    resetAnalysis();
+    setFileError(null);
+    setFile(null);
+  }
+
+  async function analyze() {
+    if (!file || analyzing) return;
+    resetAnalysis();
+    const controller = new AbortController();
+    request.current = controller;
+    const timeout = setTimeout(() => controller.abort("timeout"), 120_000);
+    setAnalyzing(true);
+
+    try {
+      let image: string;
+      try {
+        image = await resizeToJpeg(file);
+      } catch {
+        setFileError("이미지를 읽을 수 없어요. 다른 사진을 선택해 주세요.");
+        return;
+      }
+      if (controller.signal.aborted) return;
+
+      const res = await fetch("/api/analyze-image", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image }),
+        signal: controller.signal,
+      });
+      const data = await res.json().catch(() => null);
+      if (controller.signal.aborted) return;
+      if (!res.ok || !Array.isArray(data?.ingredients)) {
+        setApiError(data?.error?.message ?? "분석 서버에서 오류가 났어요. 다시 시도해 주세요.");
+        return;
+      }
+
+      const found: string[] = data.ingredients;
+      setEmptyResult(found.length === 0);
+      if (found.length === 0) return;
+      // 직접 추가·수정(편집 중 포함)한 재료는 남기고, 이전 AI 인식 결과만 새 결과로 바꾼다.
+      // 다시 인식된 항목은 id 와 위치를 유지해 화면의 편집 상태가 끊기지 않게 한다.
+      setItems((current) => {
+        const foundKeys = new Set(found.map(nameKey));
+        const kept = current.filter((item) => item.source === "manual" || foundKeys.has(nameKey(item.name)));
+        const keptKeys = new Set(kept.map((item) => nameKey(item.name)));
+        const added = found
+          .filter((name) => !keptKeys.has(nameKey(name)))
+          .map((name): Ingredient => ({ id: crypto.randomUUID(), name, source: "ai" }));
+        return [...kept, ...added].slice(0, MAX_INGREDIENTS);
+      });
+    } catch {
+      // 사진 교체로 취소된 요청은 조용히 무시한다.
+      if (request.current !== controller) return;
+      setApiError(
+        controller.signal.reason === "timeout"
+          ? "분석 시간이 너무 오래 걸렸어요. 다시 시도해 주세요."
+          : "네트워크 연결을 확인하고 다시 시도해 주세요.",
+      );
+    } finally {
+      clearTimeout(timeout);
+      if (request.current === controller) {
+        request.current = null;
+        setAnalyzing(false);
+      }
+    }
+  }
+
+  return (
+    <>
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-4">
+          <h1 className="text-xl font-bold">🥬 냉장고 레시피 추천기</h1>
+          {/* Step 3: 프로필 버튼 자리 */}
+          <div className="h-8 w-8" />
+        </div>
+      </header>
+
+      <main className="mx-auto grid max-w-5xl items-start gap-4 px-4 pt-4 pb-40 lg:grid-cols-2">
+        <ImageUploader
+          previewUrl={previewUrl}
+          analyzing={analyzing}
+          error={fileError}
+          onSelect={selectFile}
+          onRemove={removeFile}
+          onAnalyze={analyze}
+        />
+
+        <section aria-labelledby="list-title" className="rounded-2xl border border-slate-200 bg-white p-5">
+          <h2 id="list-title" className="mb-3 text-lg font-semibold">
+            2. 재료 목록 {items.length > 0 && <span className="text-emerald-700">({items.length})</span>}
+          </h2>
+
+          {apiError && (
+            <div role="alert" className="mb-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+              <p>{apiError}</p>
+              <button type="button" onClick={analyze} className="mt-2 font-semibold underline">
+                다시 시도
+              </button>
+            </div>
+          )}
+
+          <p role="status" className="mb-3 text-sm text-slate-600 empty:hidden">
+            {analyzing
+              ? "재료를 찾고 있어요…"
+              : emptyResult
+                ? "재료를 찾지 못했어요. 직접 추가해 주세요."
+                : items.length === 0 && !apiError
+                  ? "사진을 올려 재료를 인식하거나 직접 추가해 보세요."
+                  : ""}
+          </p>
+
+          <IngredientList items={items} setItems={setItems} />
+        </section>
+      </main>
+
+      <div className="fixed inset-x-0 bottom-0 z-10 border-t border-slate-200 bg-white/95 px-4 py-3">
+        <div className="mx-auto max-w-5xl text-center">
+          <button type="button" disabled aria-describedby="cta-note" className="btn-primary w-full lg:w-96">
+            이 재료로 레시피 추천받기
+          </button>
+          <p id="cta-note" className="mt-1 text-xs text-slate-600">
+            레시피 추천은 다음 단계(Step 2)에서 제공돼요.
+          </p>
+        </div>
+      </div>
+    </>
+  );
+}

@@ -1,0 +1,10 @@
+# 비밀 값(API 키 등)은 절대 커밋하지 않는다
+.env
+.env.*
+!.env.example
+
+# 의존성·빌드 산출물
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
