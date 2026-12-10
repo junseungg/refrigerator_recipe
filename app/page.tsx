@@ -1,15 +1,30 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import AppShell, { useAuth } from "@/components/AppShell";
 import ImageUploader from "@/components/ImageUploader";
 import IngredientList, { type Ingredient } from "@/components/IngredientList";
-import RecipeList from "@/components/RecipeList";
+import RecipeList, { recipeKey } from "@/components/RecipeList";
 import RecipeOptions, { DEFAULT_OPTIONS, type OptionForm } from "@/components/RecipeOptions";
 import { resizeToJpeg, validateImageFile } from "@/lib/image";
 import { MAX_INGREDIENTS, nameKey } from "@/lib/ingredients";
 import { MAX_AVOID_TITLES, type Recipe } from "@/lib/recipes";
 
-export default function Home() {
+export default function Page() {
+  return (
+    <AppShell>
+      <Home />
+    </AppShell>
+  );
+}
+
+function Home() {
+  const { user, openAuth } = useAuth();
+  const [saved, setSaved] = useState<Record<string, number>>({});
+  const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  /** 현재 레시피를 만들 때 쓴 재료 */
+  const sourceIngredients = useRef<string[]>([]);
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -30,6 +45,58 @@ export default function Home() {
   const lastAgain = useRef(false);
 
   const inputKey = JSON.stringify([items.map((item) => item.name), options]);
+
+  // 로그인하면 프로필의 인원·제외 재료를 옵션 기본값으로 넣고, 로그아웃하면 되돌린다.
+  const email = user?.email;
+  const wasLoggedIn = useRef(false);
+  useEffect(() => {
+    if (user) {
+      setOptions((current) => ({
+        ...current,
+        servings: user.defaultServings,
+        exclude: user.excluded.join(", ") || current.exclude,
+      }));
+    } else if (wasLoggedIn.current) {
+      setOptions(DEFAULT_OPTIONS);
+      setSaved({});
+    }
+    wasLoggedIn.current = Boolean(user);
+    // 계정이 바뀔 때만 적용한다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [email]);
+
+  /** 저장 토글. 로그인이 필요하면 로그인 뒤에 이어서 저장한다. */
+  async function toggleSave(recipe: Recipe) {
+    const key = recipeKey(recipe);
+    const id = saved[key];
+    setSaveError(null);
+    setSavingKey(key);
+    try {
+      const res = id
+        ? await fetch(`/api/recipes/${id}`, { method: "DELETE" })
+        : await fetch("/api/recipes", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ recipe, sourceIngredients: sourceIngredients.current }),
+          });
+      if (res.status === 401) return openAuth(() => void toggleSave(recipe));
+      const data = await res.json().catch(() => null);
+      // 이미 지워진 항목(404)은 해제된 것으로 본다.
+      if (!res.ok && !(id && res.status === 404)) {
+        return setSaveError(data?.error?.message ?? "저장하지 못했어요. 다시 시도해 주세요.");
+      }
+      setSaved((current) => {
+        const next = { ...current };
+        if (id) delete next[key];
+        else next[key] = data.id;
+        return next;
+      });
+    } catch {
+      setSaveError("네트워크 연결을 확인해 주세요.");
+    } finally {
+      setSavingKey(null);
+    }
+  }
 
   async function recommend(again: boolean) {
     if (items.length === 0 || recipeRequest.current) return;
@@ -69,6 +136,8 @@ export default function Home() {
       seenTitles.current = [...(again ? seenTitles.current : []), ...titles].slice(-MAX_AVOID_TITLES);
       setRecipes(found);
       setBasedOn(inputKey);
+      setSaveError(null);
+      sourceIngredients.current = items.map((item) => item.name);
     } catch {
       const reason = controller.signal.reason;
       if (reason === "cancel") return; // 사용자가 직접 취소
@@ -178,14 +247,6 @@ export default function Home() {
 
   return (
     <>
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-4">
-          <h1 className="text-xl font-bold">🥬 냉장고 레시피 추천기</h1>
-          {/* Step 3: 프로필 버튼 자리 */}
-          <div className="h-8 w-8" />
-        </div>
-      </header>
-
       <main className="mx-auto grid max-w-5xl items-start gap-4 px-4 pt-4 pb-40 lg:grid-cols-2">
         <ImageUploader
           previewUrl={previewUrl}
@@ -233,6 +294,10 @@ export default function Home() {
             onRetry={() => recommend(lastAgain.current)}
             onAgain={() => recommend(true)}
             onCancel={() => recipeRequest.current?.abort("cancel")}
+            saved={saved}
+            savingKey={savingKey}
+            saveError={saveError}
+            onToggleSave={toggleSave}
           />
         </div>
       </main>

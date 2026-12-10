@@ -10,6 +10,11 @@ type Props = {
   onRetry: () => void;
   onAgain: () => void;
   onCancel: () => void;
+  /** 저장된 레시피의 키 → 저장 id */
+  saved: Record<string, number>;
+  savingKey: string | null;
+  saveError: string | null;
+  onToggleSave: (recipe: Recipe) => void;
 };
 
 function ingredientStyle(item: RecipeIngredient) {
@@ -22,14 +27,21 @@ function ingredientState(item: RecipeIngredient) {
   return item.have ? "보유" : item.pantry ? "상비" : "부족";
 }
 
-function RecipeCard({ recipe }: { recipe: Recipe }) {
+/** 화면에서 같은 레시피를 알아보기 위한 키 */
+export function recipeKey(recipe: Recipe): string {
+  return JSON.stringify([recipe.title, recipe.ingredients.map((item) => item.name)]);
+}
+
+export function RecipeCard({ recipe, action }: { recipe: Recipe; action?: React.ReactNode }) {
   const counted = recipe.ingredients.filter((item) => !item.pantry);
   const owned = counted.filter((item) => item.have).length;
 
   return (
     <article className="rounded-2xl border border-slate-200 bg-white p-5">
-      {/* Step 3: 저장 버튼 자리 */}
-      <h3 className="text-lg font-semibold">{recipe.title}</h3>
+      <div className="flex items-start justify-between gap-2">
+        <h3 className="text-lg font-semibold">{recipe.title}</h3>
+        {action}
+      </div>
       <p className="mt-1 text-sm text-slate-600">{recipe.summary}</p>
       <ul className="mt-3 flex flex-wrap gap-2 text-xs font-medium">
         <li className="rounded bg-slate-100 px-2 py-1">⏱ {recipe.time_minutes}분</li>
@@ -83,6 +95,7 @@ function RecipeCard({ recipe }: { recipe: Recipe }) {
 
 export default function RecipeList(props: Props) {
   const { recipes, loading, error, stale, onRetry, onAgain, onCancel } = props;
+  const { saved, savingKey, saveError, onToggleSave } = props;
   if (!recipes && !loading && !error) return null;
 
   return (
@@ -135,10 +148,34 @@ export default function RecipeList(props: Props) {
               </p>
             ) : (
               <div className="grid items-start gap-4 md:grid-cols-3">
-                {recipes.map((recipe, index) => (
-                  <RecipeCard key={`${index}-${recipe.title}`} recipe={recipe} />
-                ))}
+                {recipes.map((recipe, index) => {
+                  const key = recipeKey(recipe);
+                  const isSaved = key in saved;
+                  return (
+                    <RecipeCard
+                      key={`${index}-${recipe.title}`}
+                      recipe={recipe}
+                      action={
+                        <button
+                          type="button"
+                          onClick={() => onToggleSave(recipe)}
+                          disabled={savingKey !== null}
+                          aria-pressed={isSaved}
+                          aria-label={`${recipe.title} ${isSaved ? "저장 해제" : "저장"}`}
+                          className="btn-secondary shrink-0 whitespace-nowrap"
+                        >
+                          {isSaved ? "♥ 저장됨" : "♡ 저장"}
+                        </button>
+                      }
+                    />
+                  );
+                })}
               </div>
+            )}
+            {saveError && (
+              <p role="alert" className="mt-3 text-sm text-red-700">
+                {saveError}
+              </p>
             )}
             <div className="mt-4 flex flex-wrap items-center gap-4">
               <button type="button" onClick={onAgain} className="btn-secondary">

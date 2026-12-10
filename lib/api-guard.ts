@@ -3,7 +3,7 @@
 const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
 
 /**
- * 다른 웹사이트가 내 API 키로 호출하지 못하게 한다.
+ * 다른 웹사이트가 이 서버를 호출하지 못하게 한다.
  * 외부에 배포할 때는 LOCAL_HOSTS 에 서비스 도메인을 추가해야 한다.
  */
 export function isTrustedRequest(request: Request): boolean {
@@ -17,7 +17,8 @@ export function isTrustedRequest(request: Request): boolean {
   const origin = request.headers.get("origin");
   if (origin && origin !== `http://${host}` && origin !== `https://${host}`) return false;
 
-  // application/json 은 교차 출처에서 preflight 없이 보낼 수 없다.
+  // 본문이 있는 요청은 JSON 만 받는다. 교차 출처에서는 preflight 없이 보낼 수 없다.
+  if (request.method !== "POST" && request.method !== "PATCH") return true;
   const type = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
   return type === "application/json";
 }
@@ -39,4 +40,21 @@ export function createRateLimiter(requestsPerMinute: number): () => boolean {
 
 export function errorResponse(code: string, message: string, status: number) {
   return Response.json({ error: { code, message } }, { status });
+}
+
+export const forbidden = () => errorResponse("FORBIDDEN", "허용되지 않은 요청이에요.", 403);
+export const unauthorized = () => errorResponse("UNAUTHORIZED", "로그인이 필요해요.", 401);
+export const badRequest = (message: string) => errorResponse("INVALID_INPUT", message, 400);
+
+/** 크기를 제한해 JSON 객체를 읽는다. 읽을 수 없으면 null. */
+export async function readJson(request: Request, maxBytes = 50 * 1024): Promise<Record<string, unknown> | null> {
+  if (Number(request.headers.get("content-length")) > maxBytes) return null;
+  const raw = await request.text();
+  if (raw.length > maxBytes) return null;
+  try {
+    const value = JSON.parse(raw);
+    return value && typeof value === "object" ? value : null;
+  } catch {
+    return null;
+  }
 }
