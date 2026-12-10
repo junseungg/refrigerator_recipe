@@ -3,8 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import ImageUploader from "@/components/ImageUploader";
 import IngredientList, { type Ingredient } from "@/components/IngredientList";
+import RecipeList from "@/components/RecipeList";
+import RecipeOptions, { DEFAULT_OPTIONS, type OptionForm } from "@/components/RecipeOptions";
 import { resizeToJpeg, validateImageFile } from "@/lib/image";
 import { MAX_INGREDIENTS, nameKey } from "@/lib/ingredients";
+import { MAX_AVOID_TITLES, type Recipe } from "@/lib/recipes";
 
 export default function Home() {
   const [file, setFile] = useState<File | null>(null);
@@ -15,6 +18,71 @@ export default function Home() {
   const [emptyResult, setEmptyResult] = useState(false);
   const [items, setItems] = useState<Ingredient[]>([]);
   const request = useRef<AbortController | null>(null);
+
+  const [options, setOptions] = useState<OptionForm>(DEFAULT_OPTIONS);
+  const [recipes, setRecipes] = useState<Recipe[] | null>(null);
+  const [recipeError, setRecipeError] = useState<string | null>(null);
+  const [cooking, setCooking] = useState(false);
+  /** 현재 결과를 만든 재료·옵션. 바뀌면 안내를 띄운다. */
+  const [basedOn, setBasedOn] = useState("");
+  const recipeRequest = useRef<AbortController | null>(null);
+  const seenTitles = useRef<string[]>([]);
+  const lastAgain = useRef(false);
+
+  const inputKey = JSON.stringify([items.map((item) => item.name), options]);
+
+  async function recommend(again: boolean) {
+    if (items.length === 0 || recipeRequest.current) return;
+    const controller = new AbortController();
+    recipeRequest.current = controller;
+    lastAgain.current = again;
+    const timeout = setTimeout(() => controller.abort("timeout"), 120_000);
+    setCooking(true);
+    setRecipeError(null);
+    requestAnimationFrame(() => document.getElementById("recipes")?.scrollIntoView({ behavior: "smooth" }));
+
+    try {
+      const res = await fetch("/api/recommend-recipes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ingredients: items.map((item) => item.name),
+          options: {
+            servings: options.servings,
+            difficulty: options.difficulty || undefined,
+            maxMinutes: options.maxMinutes || undefined,
+            exclude: options.exclude.split(/[,，]/),
+          },
+          // "다시 추천받기"일 때만 이전 요리를 피한다.
+          avoidTitles: again ? seenTitles.current : [],
+        }),
+        signal: controller.signal,
+      });
+      const data = await res.json().catch(() => null);
+      if (controller.signal.aborted) throw new Error("aborted");
+      if (!res.ok || !Array.isArray(data?.recipes)) {
+        setRecipeError(data?.error?.message ?? "AI 서버에서 오류가 났어요. 다시 시도해 주세요.");
+        return;
+      }
+      const found: Recipe[] = data.recipes;
+      const titles = found.map((recipe) => recipe.title);
+      seenTitles.current = [...(again ? seenTitles.current : []), ...titles].slice(-MAX_AVOID_TITLES);
+      setRecipes(found);
+      setBasedOn(inputKey);
+    } catch {
+      const reason = controller.signal.reason;
+      if (reason === "cancel") return; // 사용자가 직접 취소
+      setRecipeError(
+        reason === "timeout"
+          ? "시간이 너무 오래 걸렸어요. 다시 시도해 주세요."
+          : "네트워크 연결을 확인하고 다시 시도해 주세요.",
+      );
+    } finally {
+      clearTimeout(timeout);
+      recipeRequest.current = null;
+      setCooking(false);
+    }
+  }
 
   useEffect(() => {
     if (!file) return setPreviewUrl(null);
@@ -154,15 +222,34 @@ export default function Home() {
 
           <IngredientList items={items} setItems={setItems} />
         </section>
+
+        <div className="space-y-4 lg:col-span-2">
+          <RecipeOptions value={options} onChange={setOptions} />
+          <RecipeList
+            recipes={recipes}
+            loading={cooking}
+            error={recipeError}
+            stale={recipes !== null && basedOn !== inputKey}
+            onRetry={() => recommend(lastAgain.current)}
+            onAgain={() => recommend(true)}
+            onCancel={() => recipeRequest.current?.abort("cancel")}
+          />
+        </div>
       </main>
 
       <div className="fixed inset-x-0 bottom-0 z-10 border-t border-slate-200 bg-white/95 px-4 py-3">
         <div className="mx-auto max-w-5xl text-center">
-          <button type="button" disabled aria-describedby="cta-note" className="btn-primary w-full lg:w-96">
-            이 재료로 레시피 추천받기
+          <button
+            type="button"
+            onClick={() => recommend(false)}
+            disabled={items.length === 0 || cooking}
+            aria-describedby="cta-note"
+            className="btn-primary w-full lg:w-96"
+          >
+            {cooking ? "레시피를 만들고 있어요…" : "이 재료로 레시피 추천받기"}
           </button>
           <p id="cta-note" className="mt-1 text-xs text-slate-600">
-            레시피 추천은 다음 단계(Step 2)에서 제공돼요.
+            {items.length === 0 ? "재료를 하나 이상 추가해 주세요." : `재료 ${items.length}개로 추천해요.`}
           </p>
         </div>
       </div>
